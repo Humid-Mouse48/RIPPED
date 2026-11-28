@@ -9,6 +9,7 @@ public sealed class MonkeAvatar : MonoBehaviour
     {
         public XRNode node;
         public float side;
+        public Transform shoulder;
         public Transform upper;
         public Transform lower;
         public Transform hand;
@@ -18,6 +19,9 @@ public sealed class MonkeAvatar : MonoBehaviour
         public Quaternion lowerRest;
         public Quaternion handCorrection;
         public float palmOffset;
+        public Vector3 shoulderBase;
+        public Vector3 handBaseScale;
+        public Vector3 fingerWeights;
     }
 
     [SerializeField] private Transform modelRoot;
@@ -68,13 +72,11 @@ public sealed class MonkeAvatar : MonoBehaviour
         rightTrackedAnchor = rightAnchor;
     }
 
-    // Call before Start runs (right after spawning) for remote players' avatars.
     public void SetLocalPlayer(bool local)
     {
         isLocalPlayer = local;
     }
 
-    // Tints the whole monke. Safe to call before Start.
     public void ApplyColor(Color color)
     {
         tint = color;
@@ -123,6 +125,7 @@ public sealed class MonkeAvatar : MonoBehaviour
     private void OnDestroy()
     {
         MonkeProfile.Changed -= OnProfileChanged;
+
         for (int i = 0; i < colorMaterials.Count; i++)
         {
             if (colorMaterials[i] != null)
@@ -149,7 +152,8 @@ public sealed class MonkeAvatar : MonoBehaviour
             return;
         }
 
-        modelRoot.GetComponentsInChildren(true, allBones);
+        modelRoot.GetComponentsInChildren<Transform>(true, allBones);
+
         Transform shoulderL = FindBone("ShoulderL");
         Transform shoulderR = FindBone("ShoulderR");
         Transform upperL = FindBone("UpperArmL");
@@ -159,6 +163,7 @@ public sealed class MonkeAvatar : MonoBehaviour
         Transform handL = FindBone("HandL");
         Transform handR = FindBone("HandR");
         Transform head = FindBone("Head_");
+
         if (shoulderL == null || shoulderR == null || upperL == null || upperR == null || lowerL == null || lowerR == null || handL == null || handR == null)
         {
             Debug.LogError("MonkeAvatar could not find the arm bones in the model (expected names starting with ShoulderL, UpperArmL, LowerArmL, HandL and the R versions).", this);
@@ -169,17 +174,20 @@ public sealed class MonkeAvatar : MonoBehaviour
         modelRoot.localPosition = Vector3.zero;
         modelRoot.localRotation = Quaternion.identity;
         modelRoot.localScale = Vector3.one;
+
         Vector3 right = Vector3.ProjectOnPlane(shoulderR.position - shoulderL.position, Vector3.up);
         Vector3 modelForward = Vector3.Cross(right.normalized, Vector3.up);
         alignment = modelForward.sqrMagnitude > 0.0001f ? Quaternion.FromToRotation(modelForward.normalized, Vector3.forward) : Quaternion.identity;
+
         float measured = Vector3.Distance(upperR.position, lowerR.position) + Vector3.Distance(lowerR.position, handR.position);
         if (measured > 0.0001f)
         {
             modelRoot.localScale = Vector3.one * (armLengthMeters / measured);
         }
 
-        leftArm = BuildArm(XRNode.LeftHand, -1f, upperL, lowerL, handL, leftHandTarget, leftTrackedAnchor, leftHandRollDegrees, flipLeftCurl);
-        rightArm = BuildArm(XRNode.RightHand, 1f, upperR, lowerR, handR, rightHandTarget, rightTrackedAnchor, rightHandRollDegrees, flipRightCurl);
+        leftArm = BuildArm(XRNode.LeftHand, -1f, shoulderL, upperL, lowerL, handL, leftHandTarget, leftTrackedAnchor, leftHandRollDegrees, flipLeftCurl);
+        rightArm = BuildArm(XRNode.RightHand, 1f, shoulderR, upperR, lowerR, handR, rightHandTarget, rightTrackedAnchor, rightHandRollDegrees, flipRightCurl);
+
         Transform reference = head != null ? head : shoulderL;
         headOffsetInModel = reference.position - modelRoot.position;
 
@@ -194,6 +202,9 @@ public sealed class MonkeAvatar : MonoBehaviour
             HideBodyExceptArms(skins, shoulderL, shoulderR, upperL, upperR);
         }
 
+        leftArm.shoulderBase = leftArm.shoulder.localPosition;
+        rightArm.shoulderBase = rightArm.shoulder.localPosition;
+
         Renderer[] renderers = modelRoot.GetComponentsInChildren<Renderer>(true);
         for (int i = 0; i < renderers.Length; i++)
         {
@@ -201,6 +212,7 @@ public sealed class MonkeAvatar : MonoBehaviour
         }
 
         colorsReady = true;
+
         if (isLocalPlayer)
         {
             tint = MonkeProfile.CurrentColor;
@@ -218,8 +230,6 @@ public sealed class MonkeAvatar : MonoBehaviour
         ready = true;
     }
 
-    // Hides the head and body from the player who owns this avatar, keeping the arms and hands.
-    // Other players' copies of the avatar are never touched, so they still see a full monke.
     private void HideBodyExceptArms(SkinnedMeshRenderer[] skins, Transform shoulderL, Transform shoulderR, Transform upperL, Transform upperR)
     {
         HashSet<Transform> armBones = new HashSet<Transform>();
@@ -265,7 +275,6 @@ public sealed class MonkeAvatar : MonoBehaviour
             CollapseBodyBones(unreadable, shoulderL, shoulderR, upperL, upperR, armBones);
         }
 
-        // Rigid parts (meshes parented to bones rather than skinned) that are not part of an arm.
         MeshRenderer[] rigid = modelRoot.GetComponentsInChildren<MeshRenderer>(true);
         for (int i = 0; i < rigid.Length; i++)
         {
@@ -276,8 +285,6 @@ public sealed class MonkeAvatar : MonoBehaviour
         }
     }
 
-    // Used when a mesh cannot be read: lift the arms out of the body's bone hierarchy, then shrink every other
-    // bone to almost nothing so whatever is skinned to the body collapses to a point.
     private void CollapseBodyBones(List<SkinnedMeshRenderer> skins, Transform shoulderL, Transform shoulderR, Transform upperL, Transform upperR, HashSet<Transform> armBones)
     {
         if (!upperL.IsChildOf(shoulderL) || !upperR.IsChildOf(shoulderR))
@@ -288,6 +295,7 @@ public sealed class MonkeAvatar : MonoBehaviour
 
         shoulderL.SetParent(modelRoot, true);
         shoulderR.SetParent(modelRoot, true);
+
         for (int i = 0; i < skins.Count; i++)
         {
             Transform[] bones = skins[i].bones;
@@ -327,7 +335,6 @@ public sealed class MonkeAvatar : MonoBehaviour
         return false;
     }
 
-    // Keeps only triangles whose three vertices are mostly skinned to an arm bone.
     private static Mesh BuildArmOnlyMesh(SkinnedMeshRenderer skin, Mesh source, HashSet<Transform> armBones, out int keptTriangles)
     {
         keptTriangles = 0;
@@ -367,6 +374,7 @@ public sealed class MonkeAvatar : MonoBehaviour
         Mesh result = Instantiate(source);
         result.name = source.name + "_ArmsOnly";
         result.subMeshCount = source.subMeshCount;
+
         for (int s = 0; s < source.subMeshCount; s++)
         {
             int[] triangles = source.GetTriangles(s);
@@ -388,12 +396,13 @@ public sealed class MonkeAvatar : MonoBehaviour
         return result;
     }
 
-    private Arm BuildArm(XRNode node, float side, Transform upper, Transform lower, Transform hand, Transform target, Transform anchor, float rollDegrees, bool flipCurl)
+    private Arm BuildArm(XRNode node, float side, Transform shoulder, Transform upper, Transform lower, Transform hand, Transform target, Transform anchor, float rollDegrees, bool flipCurl)
     {
         Arm arm = new Arm
         {
             node = node,
             side = side,
+            shoulder = shoulder,
             upper = upper,
             lower = lower,
             hand = hand,
@@ -402,9 +411,11 @@ public sealed class MonkeAvatar : MonoBehaviour
             upperRest = upper.localRotation,
             lowerRest = lower.localRotation
         };
+
         Vector3 palmHint = restPalmDirection.sqrMagnitude > 0.0001f ? restPalmDirection.normalized : Vector3.down;
         FingerChain[] chains = BuildFingerChains(hand, side, palmHint, autoDetectPalm, flipCurl, curlRollDegrees, out Vector3 fingerDirection, out float meanBaseDistance, out Vector3 palm);
         arm.palmOffset = meanBaseDistance * 0.6f;
+
         Vector3 palmFlat = Vector3.ProjectOnPlane(palm, fingerDirection);
         if (palmFlat.sqrMagnitude < 0.0001f)
         {
@@ -415,6 +426,11 @@ public sealed class MonkeAvatar : MonoBehaviour
         Quaternion boneToFrame = Quaternion.Inverse(hand.rotation) * restFrame;
         Quaternion controllerFrame = Quaternion.LookRotation(Vector3.forward, Vector3.right * side);
         arm.handCorrection = controllerFrame * Quaternion.AngleAxis(rollDegrees, Vector3.forward) * Quaternion.Inverse(boneToFrame);
+
+        arm.handBaseScale = hand.localScale;
+        Vector3 fingerLocal = Quaternion.Inverse(hand.rotation) * fingerDirection;
+        arm.fingerWeights = new Vector3(fingerLocal.x * fingerLocal.x, fingerLocal.y * fingerLocal.y, fingerLocal.z * fingerLocal.z);
+
         if (chains.Length > 0)
         {
             HandFingerCurl curl = hand.gameObject.AddComponent<HandFingerCurl>();
@@ -428,6 +444,7 @@ public sealed class MonkeAvatar : MonoBehaviour
     {
         palm = palmHint;
         List<List<Transform>> chains = new List<List<Transform>>();
+
         for (int i = 0; i < hand.childCount; i++)
         {
             List<Transform> bones = new List<Transform>();
@@ -466,6 +483,7 @@ public sealed class MonkeAvatar : MonoBehaviour
 
         averageDirection = sum.sqrMagnitude > 0.0001f ? sum.normalized : hand.forward;
         meanBaseDistance = baseDistance / chains.Count;
+
         int thumb = -1;
         if (chains.Count >= 3)
         {
@@ -495,8 +513,6 @@ public sealed class MonkeAvatar : MonoBehaviour
             Vector3 thumbBase = chains[thumb][0].position;
             order.Sort((a, b) => Vector3.Distance(chains[a][0].position, thumbBase).CompareTo(Vector3.Distance(chains[b][0].position, thumbBase)));
 
-            // Work out which way the palm faces from where the thumb sits, so the fingers curl toward the palm
-            // whatever pose the model was exported in. Right hand: palm = fingers x toward-thumb. Left hand is the mirror.
             Vector3 fingerSum = Vector3.zero;
             Vector3 baseSum = Vector3.zero;
             for (int i = 0; i < order.Count; i++)
@@ -527,6 +543,7 @@ public sealed class MonkeAvatar : MonoBehaviour
         {
             bool isThumb = i == thumb;
             int rank = order.IndexOf(i);
+
             Vector3 worldAxis = Vector3.Cross(directions[i], palm);
             if (flip)
             {
@@ -539,7 +556,7 @@ public sealed class MonkeAvatar : MonoBehaviour
             }
 
             Vector3 axisInWorld = worldAxis.sqrMagnitude > 0.0001f ? worldAxis.normalized : Vector3.right;
-            // Every joint gets the same world axis, written in its own local space.
+
             Vector3[] jointAxes = new Vector3[chains[i].Count];
             for (int j = 0; j < jointAxes.Length; j++)
             {
@@ -581,8 +598,35 @@ public sealed class MonkeAvatar : MonoBehaviour
         }
 
         UpdateBodyPose();
+        ApplyShoulders();
+        ApplyHandSize(leftArm);
+        ApplyHandSize(rightArm);
         SolveArm(leftArm);
         SolveArm(rightArm);
+    }
+
+    private void ApplyShoulders()
+    {
+        leftArm.shoulder.localPosition = leftArm.shoulderBase;
+        rightArm.shoulder.localPosition = rightArm.shoulderBase;
+
+        float keep = Mathf.Clamp01(HandCalibration.ArmSpread);
+        Vector3 left = leftArm.shoulder.position;
+        Vector3 right = rightArm.shoulder.position;
+        Vector3 center = (left + right) * 0.5f;
+        leftArm.shoulder.position = center + (left - center) * keep;
+        rightArm.shoulder.position = center + (right - center) * keep;
+    }
+
+    private static void ApplyHandSize(Arm arm)
+    {
+        float thickness = HandCalibration.HandSize;
+        Vector3 weights = arm.fingerWeights;
+        Vector3 scale = new Vector3(
+            Mathf.Lerp(thickness, 1f, weights.x),
+            Mathf.Lerp(thickness, 1f, weights.y),
+            Mathf.Lerp(thickness, 1f, weights.z));
+        arm.hand.localScale = Vector3.Scale(arm.handBaseScale, scale);
     }
 
     private void UpdateBodyPose()
@@ -624,14 +668,18 @@ public sealed class MonkeAvatar : MonoBehaviour
         }
 
         Quaternion trackedRotation = arm.anchor.rotation;
-        Vector3 wristTarget = arm.target.position - trackedRotation * Vector3.forward * arm.palmOffset;
+        Quaternion handRotation = trackedRotation * HandCalibration.Offset(arm.side);
+        Vector3 wristTarget = arm.target.position - handRotation * Vector3.forward * arm.palmOffset;
+
         arm.upper.localRotation = arm.upperRest;
         arm.lower.localRotation = arm.lowerRest;
+
         Vector3 shoulderPosition = arm.upper.position;
         Vector3 elbowPosition = arm.lower.position;
         Vector3 wristPosition = arm.hand.position;
         float upperLength = Vector3.Distance(shoulderPosition, elbowPosition);
         float lowerLength = Vector3.Distance(elbowPosition, wristPosition);
+
         Vector3 toTarget = wristTarget - shoulderPosition;
         float distance = toTarget.magnitude;
         if (distance < 0.0001f || upperLength < 0.0001f)
@@ -644,19 +692,23 @@ public sealed class MonkeAvatar : MonoBehaviour
         float cosShoulder = Mathf.Clamp((upperLength * upperLength + reach * reach - lowerLength * lowerLength) / (2f * upperLength * reach), -1f, 1f);
         float along = upperLength * cosShoulder;
         float across = upperLength * Mathf.Sqrt(1f - cosShoulder * cosShoulder);
+
         Vector3 bodyRight = yawRotation * Vector3.right;
         Vector3 bodyForward = yawRotation * Vector3.forward;
         Vector3 outward = bodyRight * arm.side;
         Vector3 bodyCenter = (leftArm.upper.position + rightArm.upper.position) * 0.5f;
-        Vector3 desiredElbow = ComputeElbow(shoulderPosition, direction, along, across, Vector3.down + outward * 0.6f - bodyForward * 0.3f, outward);
-        if (Vector3.Dot(desiredElbow - bodyCenter, outward) < minElbowSideDistance)
+
+        Vector3 desiredElbow = ComputeElbow(shoulderPosition, direction, along, across, Vector3.down + outward * 0.2f - bodyForward * 0.1f, outward);
+        float minSide = minElbowSideDistance * Mathf.Clamp01(HandCalibration.ArmSpread);
+        if (Vector3.Dot(desiredElbow - bodyCenter, outward) < minSide)
         {
-            desiredElbow = ComputeElbow(shoulderPosition, direction, along, across, outward + Vector3.down * 0.2f, outward);
+            desiredElbow = ComputeElbow(shoulderPosition, direction, along, across, outward * 0.4f + Vector3.down, outward);
         }
 
         Vector3 desiredWrist = shoulderPosition + direction * reach;
+
         arm.upper.rotation = Quaternion.FromToRotation(elbowPosition - shoulderPosition, desiredElbow - shoulderPosition) * arm.upper.rotation;
         arm.lower.rotation = Quaternion.FromToRotation(arm.hand.position - arm.lower.position, desiredWrist - arm.lower.position) * arm.lower.rotation;
-        arm.hand.rotation = trackedRotation * arm.handCorrection;
+        arm.hand.rotation = handRotation * arm.handCorrection;
     }
 }

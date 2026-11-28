@@ -8,6 +8,7 @@ public static class RippedMapBuilder
     private const string RootName = "RIPPED_Map";
     private const string OldCourseName = "MovementTestArea";
     private const string MaterialFolder = "Assets/Materials/RippedMap";
+    private const string ComputerModelPath = "Assets/Models/Computer/computer.glb";
     private const int TargetRockCount = 18;
 
     private static readonly Vector3 SpawnPosition = new Vector3(0f, 1.02f, -4f);
@@ -189,19 +190,7 @@ public static class RippedMapBuilder
         GameObject computer = new GameObject("Computer");
         computer.transform.SetParent(root, false);
         computer.transform.position = ComputerPosition;
-        Box("Desk Top", computer.transform, new Vector3(0f, 0.85f, 0f), new Vector3(2f, 0.08f, 0.9f), 0f, deskTop, true);
-        float[] legX = { -0.9f, 0.9f };
-        float[] legZ = { -0.35f, 0.35f };
-        for (int x = 0; x < legX.Length; x++)
-        {
-            for (int z = 0; z < legZ.Length; z++)
-            {
-                Box("Desk Leg", computer.transform, new Vector3(legX[x], 0.4f, legZ[z]), new Vector3(0.1f, 0.8f, 0.1f), 0f, deskWood, true);
-            }
-        }
-
-        Box("Keyboard", computer.transform, new Vector3(0f, 0.9f, -0.15f), new Vector3(0.7f, 0.03f, 0.25f), 0f, keyboard, false);
-        Box("Screen Stand", computer.transform, new Vector3(0f, 1f, 0.15f), new Vector3(0.12f, 0.3f, 0.08f), 0f, keyboard, false);
+        BuildComputerDesk(computer.transform, deskTop, deskWood, keyboard);
         computer.AddComponent<RippedComputer>();
 
         GameObject title = new GameObject("Title Sign");
@@ -223,6 +212,39 @@ public static class RippedMapBuilder
 
         AssetDatabase.SaveAssets();
         Debug.Log("[RippedMap] Map built.");
+    }
+
+    private static void BuildComputerDesk(Transform parent, Material top, Material wood, Material dark)
+    {
+        float height = RippedComputer.DeskHeight;
+        Box("Desk Top", parent, new Vector3(0f, height - 0.04f, 0.25f), new Vector3(1.5f, 0.08f, 1f), 0f, top, true);
+
+        float[] legX = { -0.65f, 0.65f };
+        float[] legZ = { -0.15f, 0.65f };
+        for (int x = 0; x < legX.Length; x++)
+        {
+            for (int z = 0; z < legZ.Length; z++)
+            {
+                Box("Desk Leg", parent, new Vector3(legX[x], (height - 0.08f) * 0.5f, legZ[z]), new Vector3(0.08f, height - 0.08f, 0.08f), 0f, wood, true);
+            }
+        }
+
+        GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(ComputerModelPath);
+        if (model != null)
+        {
+            GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(model);
+            instance.name = "Computer Model";
+            instance.transform.SetParent(parent, false);
+            instance.transform.localPosition = new Vector3(0f, height, 0f);
+            instance.transform.localRotation = Quaternion.identity;
+            instance.transform.localScale = Vector3.one * RippedComputer.ModelScale;
+            return;
+        }
+
+        Debug.LogWarning("[RippedMap] " + ComputerModelPath + " not found, using a plain monitor.");
+        Vector3 center = RippedComputer.ScreenCenter;
+        Box("Fallback Monitor", parent, center + new Vector3(0f, 0f, 0.06f), new Vector3(1.5f, 0.84f, 0.1f), 0f, dark, false);
+        Box("Fallback Stand", parent, new Vector3(0f, height + 0.25f, 0.2f), new Vector3(0.12f, 0.5f, 0.08f), 0f, dark, false);
     }
 
     private static void PlaceRocks(Vector3[] zoneCenters)

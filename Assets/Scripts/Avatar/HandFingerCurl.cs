@@ -18,8 +18,6 @@ public sealed class FingerChain
     public Transform[] bones = new Transform[0];
     public float maxAngleDegrees = 80f;
     public Vector3 curlAxis = Vector3.right;
-    // One axis per bone, each expressed in that bone's own local space. They all describe the same world
-    // direction, so every joint bends the same way even when the bones' local axes are rotated differently.
     public Vector3[] jointAxes = new Vector3[0];
     [Range(0.3f, 1.2f)] public float jointFalloff = 1f;
 }
@@ -27,6 +25,8 @@ public sealed class FingerChain
 [DefaultExecutionOrder(300)]
 public sealed class HandFingerCurl : MonoBehaviour
 {
+    private const string RollKeyPrefix = "ripped.curlroll.";
+
     [SerializeField] private XRNode handNode = XRNode.LeftHand;
     [SerializeField] private Transform handBone;
     [SerializeField] private FingerChain[] chains = new FingerChain[0];
@@ -39,14 +39,37 @@ public sealed class HandFingerCurl : MonoBehaviour
     [SerializeField, Range(0f, 1f)] private float previewThumb;
 
     private Quaternion[][] restRotations;
+    private Vector3[][] baseAxes;
+    private Vector3[][] fingerAxes;
     private float[] currentCurl;
     private float triggerTarget;
     private float gripTarget;
     private float thumbTarget;
 
+    public XRNode Node => handNode;
     public float TriggerValue => triggerTarget;
     public float GripValue => gripTarget;
     public float ThumbValue => thumbTarget;
+
+    public static float SavedRoll(XRNode node)
+    {
+        return PlayerPrefs.GetFloat(RollKeyPrefix + node, 0f);
+    }
+
+    public static void SetRoll(XRNode node, float degrees)
+    {
+        PlayerPrefs.SetFloat(RollKeyPrefix + node, degrees);
+        PlayerPrefs.Save();
+
+        HandFingerCurl[] all = FindObjectsByType<HandFingerCurl>(FindObjectsSortMode.None);
+        for (int i = 0; i < all.Length; i++)
+        {
+            if (all[i].handNode == node)
+            {
+                all[i].ApplyRoll(degrees);
+            }
+        }
+    }
 
     private void Awake()
     {
@@ -74,6 +97,7 @@ public sealed class HandFingerCurl : MonoBehaviour
         if (restRotations == null || restRotations.Length != chains.Length)
         {
             CaptureRestPose();
+            PrepareAxes();
         }
 
         for (int i = 0; i < chains.Length; i++)
@@ -92,6 +116,7 @@ public sealed class HandFingerCurl : MonoBehaviour
         handBone = hand;
         chains = fingerChains;
         restRotations = null;
+        baseAxes = null;
     }
 
     public void SetRemoteValues(float trigger, float grip, float thumb)
@@ -120,6 +145,7 @@ public sealed class HandFingerCurl : MonoBehaviour
 
         triggerTarget = device.TryGetFeatureValue(CommonUsages.trigger, out float trigger) ? trigger : 0f;
         gripTarget = device.TryGetFeatureValue(CommonUsages.grip, out float grip) ? grip : 0f;
+
         bool thumbActive = ReadBool(device, CommonUsages.primaryButton)
             || ReadBool(device, CommonUsages.secondaryButton)
             || ReadBool(device, CommonUsages.primaryTouch)
@@ -151,6 +177,7 @@ public sealed class HandFingerCurl : MonoBehaviour
         Quaternion[] rest = restRotations[chainIndex];
         Vector3 fallbackAxis = chain.curlAxis.sqrMagnitude > 0.0001f ? chain.curlAxis.normalized : Vector3.right;
         bool hasJointAxes = chain.jointAxes != null && chain.jointAxes.Length >= chain.bones.Length;
+
         for (int j = 0; j < chain.bones.Length && j < rest.Length; j++)
         {
             Transform bone = chain.bones[j];
@@ -174,6 +201,7 @@ public sealed class HandFingerCurl : MonoBehaviour
     {
         restRotations = new Quaternion[chains.Length][];
         currentCurl = new float[chains.Length];
+
         for (int i = 0; i < chains.Length; i++)
         {
             Transform[] bones = chains[i].bones;
@@ -183,6 +211,167 @@ public sealed class HandFingerCurl : MonoBehaviour
                 restRotations[i][j] = bones[j] != null ? bones[j].localRotation : Quaternion.identity;
             }
         }
+    }
+
+    private void PrepareAxes()
+    {
+        baseAxes = new Vector3[chains.Length][];
+        fingerAxes = new Vector3[chains.Length][];
+        Vector3 knuckle = KnuckleDirection();
+
+        for (int i = 0; i < chains.Length; i++)
+        {
+            FingerChain chain = chains[i];
+            int count = chain.bones.Length;
+            baseAxes[i] = new Vector3[count];
+            fingerAxes[i] = new Vector3[count];
+
+            if (count == 0 || chain.bones[0] == null)
+            {
+                continue;
+            }
+
+            Vector3 direction = ChainDirection(chain);
+            Vector3 axisWorld = InitialWorldAxis(chain);
+            Vector3 intended = Vector3.Cross(axisWorld, direction);
+            intended = intended.sqrMagnitude > 0.0001f ? intended.normalized : Vector3.zero;
+
+            if (chain.input != FingerInput.Thumb && knuckle.sqrMagnitude > 0.0001f)
+            {
+                Vector3 hinge = Vector3.ProjectOnPlane(knuckle, direction);
+                if (hinge.magnitude > 0.5f)
+                {
+                    hinge.Normalize();
+                    if (intended.sqrMagnitude > 0.0001f && Vector3.Dot(Vector3.Cross(hinge, direction), intended) < 0f)
+                    {
+                        hinge = -hinge;
+                    }
+
+                    axisWorld = hinge;
+                    intended = Vector3.Cross(hinge, direction).normalized;
+                }
+            }
+
+            for (int j = 0; j < count; j++)
+            {
+                Transform bone = chain.bones[j];
+                Quaternion inverse = bone != null ? Quaternion.Inverse(bone.rotation) : Quaternion.identity;
+                baseAxes[i][j] = inverse * axisWorld;
+                fingerAxes[i][j] = inverse * direction;
+            }
+
+            if (intended.sqrMagnitude > 0.0001f)
+            {
+                Transform first = chain.bones[0];
+                Transform tip = TipOf(chain);
+                Quaternion saved = first.localRotation;
+                Vector3 before = tip.position;
+                first.localRotation = saved * Quaternion.AngleAxis(15f, baseAxes[i][0]);
+                Vector3 after = tip.position;
+                first.localRotation = saved;
+
+                if (Vector3.Dot(after - before, intended) < 0f)
+                {
+                    for (int j = 0; j < count; j++)
+                    {
+                        baseAxes[i][j] = -baseAxes[i][j];
+                    }
+                }
+            }
+        }
+
+        ApplyRoll(SavedRoll(handNode));
+    }
+
+    private void ApplyRoll(float degrees)
+    {
+        if (baseAxes == null || baseAxes.Length != chains.Length)
+        {
+            return;
+        }
+
+        for (int i = 0; i < chains.Length; i++)
+        {
+            FingerChain chain = chains[i];
+            int count = chain.bones.Length;
+            if (count == 0 || baseAxes[i].Length != count)
+            {
+                continue;
+            }
+
+            Vector3[] axes = new Vector3[count];
+            for (int j = 0; j < count; j++)
+            {
+                Vector3 around = fingerAxes[i][j].sqrMagnitude > 0.0001f ? fingerAxes[i][j].normalized : Vector3.forward;
+                axes[j] = Quaternion.AngleAxis(degrees, around) * baseAxes[i][j];
+            }
+
+            chain.jointAxes = axes;
+            chain.curlAxis = axes[0];
+        }
+    }
+
+    private static Transform TipOf(FingerChain chain)
+    {
+        Transform last = chain.bones[chain.bones.Length - 1];
+        return last.childCount > 0 ? last.GetChild(0) : last;
+    }
+
+    private Vector3 ChainDirection(FingerChain chain)
+    {
+        Vector3 direction = TipOf(chain).position - chain.bones[0].position;
+        if (direction.sqrMagnitude > 0.000001f)
+        {
+            return direction.normalized;
+        }
+
+        return handBone != null ? handBone.forward : transform.forward;
+    }
+
+    private static Vector3 InitialWorldAxis(FingerChain chain)
+    {
+        Vector3 local = chain.curlAxis;
+        if (chain.jointAxes != null && chain.jointAxes.Length > 0 && chain.jointAxes[0].sqrMagnitude > 0.0001f)
+        {
+            local = chain.jointAxes[0];
+        }
+
+        Vector3 world = chain.bones[0].rotation * local;
+        return world.sqrMagnitude > 0.0001f ? world.normalized : Vector3.right;
+    }
+
+    private Vector3 KnuckleDirection()
+    {
+        List<Vector3> bases = new List<Vector3>();
+        for (int i = 0; i < chains.Length; i++)
+        {
+            if (chains[i].input != FingerInput.Thumb && chains[i].bones.Length > 0 && chains[i].bones[0] != null)
+            {
+                bases.Add(chains[i].bones[0].position);
+            }
+        }
+
+        if (bases.Count < 2)
+        {
+            return Vector3.zero;
+        }
+
+        float widest = 0f;
+        Vector3 best = Vector3.zero;
+        for (int a = 0; a < bases.Count; a++)
+        {
+            for (int b = a + 1; b < bases.Count; b++)
+            {
+                Vector3 line = bases[b] - bases[a];
+                if (line.sqrMagnitude > widest)
+                {
+                    widest = line.sqrMagnitude;
+                    best = line;
+                }
+            }
+        }
+
+        return best.sqrMagnitude > 0.000001f ? best.normalized : Vector3.zero;
     }
 
     [ContextMenu("Auto Assign Chains From Hand Bone")]
@@ -196,6 +385,7 @@ public sealed class HandFingerCurl : MonoBehaviour
 
         FingerInput[] defaultInputs = { FingerInput.Trigger, FingerInput.Grip, FingerInput.Thumb, FingerInput.Grip };
         List<FingerChain> found = new List<FingerChain>();
+
         for (int c = 0; c < handBone.childCount; c++)
         {
             List<Transform> bones = new List<Transform>();

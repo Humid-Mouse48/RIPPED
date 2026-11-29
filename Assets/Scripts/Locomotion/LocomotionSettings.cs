@@ -25,12 +25,18 @@ public sealed class LocomotionSettings : ScriptableObject
 
     [Header("Push And Jump")]
     public DualHandMode dualHandMode = DualHandMode.Average;
+    [Range(0f, 1f)] public float dominantHandRatio = 0.5f;
     public float jumpMultiplier = 1.1f;
     public float maxJumpSpeed = 6.5f;
     public float maxSpeed = 14f;
     public float velocityWindowSeconds = 0.1f;
     public float gravity = 9.81f;
     public float slideFactor = 0.03f;
+
+    [Header("Ground Friction")]
+    public float groundFriction = 14f;
+    public float groundMinNormalY = 0.6f;
+    public float groundProbeDistance = 0.1f;
 
     [Header("Special Surfaces")]
     public float slipperyPushGain = 2f;

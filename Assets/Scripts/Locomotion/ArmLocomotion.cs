@@ -8,6 +8,8 @@ public sealed class ArmLocomotion : MonoBehaviour
 {
     private const float MinimumSweepDistance = 0.000001f;
     private const float MinimumContactDisplacementSqr = 0.0000000001f;
+    private const float FrictionMaxUpwardSpeed = 0.5f;
+    private const float FrictionStopSpeed = 0.15f;
     private const int SampleCapacity = 48;
     private const int OverlapBufferSize = 16;
 
@@ -75,10 +77,14 @@ public sealed class ArmLocomotion : MonoBehaviour
     private Quaternion spawnRotation;
     private int sampleCount;
     private int sampleWriteIndex;
+    private int lastBlockLayer;
+    private int bodyBlockLayer;
+    private int supportLayer;
     private bool needsReset;
     private bool wasGripping;
     private bool headBlocked;
     private bool bodyBlocked;
+    private bool supported;
     private float protectionTimer;
 
     public Vector3 Velocity => velocity;
@@ -88,6 +94,7 @@ public sealed class ArmLocomotion : MonoBehaviour
     public bool RightGripping => rightHand.gripping;
     public bool HeadBlocked => headBlocked;
     public bool BodyBlocked => bodyBlocked;
+    public bool Supported => supported;
     public string LeftSurface => DescribeSurface(leftHand);
     public string RightSurface => DescribeSurface(rightHand);
 
@@ -231,23 +238,46 @@ public sealed class ArmLocomotion : MonoBehaviour
         Vector3 allowedHead = MoveSphere(headFinalPosition, desiredHead, settings.headRadius, out Vector3 headNormal, out headBlocked);
         Vector3 desiredBody = allowedHead + bodyOffset;
         Vector3 allowedBody = MoveSphere(headFinalPosition + bodyOffset, desiredBody, settings.bodyRadius, out Vector3 bodyNormal, out bodyBlocked);
+        bodyBlockLayer = lastBlockLayer;
         allowedBody = Depenetrate(allowedBody, settings.bodyRadius);
         allowedHead = Depenetrate(allowedBody - bodyOffset, settings.headRadius);
-        totalDisplacement = allowedHead - headPosition;
 
+        totalDisplacement = allowedHead - headPosition;
         transform.position += totalDisplacement;
         headFinalPosition = allowedHead;
+
+        supported = DetectSupport(allowedBody, bodyNormal, out supportLayer);
 
         bool gripNow = leftHand.gripping || rightHand.gripping;
         UpdateVelocity(gripNow, totalDisplacement, headNormal, bodyNormal, dt);
 
         FinalizeHand(leftHand, totalDisplacement);
         FinalizeHand(rightHand, totalDisplacement);
+
         headCollider.transform.position = headFinalPosition;
         bodyCollider.transform.position = headFinalPosition + bodyOffset;
         wasGripping = gripNow;
 
         CheckHazards();
+    }
+
+    private bool DetectSupport(Vector3 bodyCenter, Vector3 bodyNormal, out int layer)
+    {
+        layer = -1;
+        if (bodyBlocked && bodyNormal.y >= settings.groundMinNormalY)
+        {
+            layer = bodyBlockLayer;
+            return true;
+        }
+
+        float distance = settings.groundProbeDistance + settings.skinWidth;
+        if (Physics.SphereCast(bodyCenter, settings.bodyRadius, Vector3.down, out RaycastHit hit, distance, settings.solidMask, QueryTriggerInteraction.Ignore) && hit.normal.y >= settings.groundMinNormalY)
+        {
+            layer = hit.collider.gameObject.layer;
+            return true;
+        }
+
+        return false;
     }
 
     private void PrepareHand(HandState hand)
@@ -312,9 +342,9 @@ public sealed class ArmLocomotion : MonoBehaviour
         Vector3 pull = planted - target;
         Vector3 normalPart = Vector3.Project(pull, hit.normal);
         Vector3 tangentPart = pull - normalPart;
+
         int surfaceLayerIndex = hit.collider.gameObject.layer;
         int layerBit = 1 << surfaceLayerIndex;
-
         hand.inContact = true;
         hand.contactNormal = hit.normal;
         hand.surfaceLayer = surfaceLayerIndex;
@@ -354,15 +384,27 @@ public sealed class ArmLocomotion : MonoBehaviour
     {
         bool leftCounts = leftHand.inContact && leftHand.displacement.sqrMagnitude > MinimumContactDisplacementSqr;
         bool rightCounts = rightHand.inContact && rightHand.displacement.sqrMagnitude > MinimumContactDisplacementSqr;
+        bool leftGrips = leftCounts && leftHand.gripping;
+        bool rightGrips = rightCounts && rightHand.gripping;
+
+        if (leftGrips && rightGrips)
+        {
+            return MergeDisplacements(leftHand.displacement, rightHand.displacement);
+        }
+
+        if (leftGrips)
+        {
+            return leftHand.displacement + (rightCounts ? rightHand.displacement : Vector3.zero);
+        }
+
+        if (rightGrips)
+        {
+            return rightHand.displacement + (leftCounts ? leftHand.displacement : Vector3.zero);
+        }
 
         if (leftCounts && rightCounts)
         {
-            if (settings.dualHandMode == DualHandMode.Largest)
-            {
-                return leftHand.displacement.sqrMagnitude >= rightHand.displacement.sqrMagnitude ? leftHand.displacement : rightHand.displacement;
-            }
-
-            return (leftHand.displacement + rightHand.displacement) * 0.5f;
+            return MergeDisplacements(leftHand.displacement, rightHand.displacement);
         }
 
         if (leftCounts)
@@ -376,6 +418,14 @@ public sealed class ArmLocomotion : MonoBehaviour
         }
 
         return Vector3.zero;
+    }
+
+    private Vector3 MergeDisplacements(Vector3 left, Vector3 right)
+    {
+        Vector3 average = (left + right) * 0.5f;
+        Vector3 largest = left.sqrMagnitude >= right.sqrMagnitude ? left : right;
+        float ratio = settings.dualHandMode == DualHandMode.Largest ? 1f : settings.dominantHandRatio;
+        return Vector3.Lerp(average, largest, ratio);
     }
 
     private void UpdateVelocity(bool gripNow, Vector3 appliedDisplacement, Vector3 headNormal, Vector3 bodyNormal, float dt)
@@ -410,7 +460,32 @@ public sealed class ArmLocomotion : MonoBehaviour
 
         ApplyContactToVelocity(leftHand);
         ApplyContactToVelocity(rightHand);
+        ApplyGroundFriction(dt);
         velocity = Vector3.ClampMagnitude(velocity, settings.maxSpeed);
+    }
+
+    private void ApplyGroundFriction(float dt)
+    {
+        if (!supported || velocity.y > FrictionMaxUpwardSpeed)
+        {
+            return;
+        }
+
+        if (supportLayer >= 0 && (settings.slipperyMask.value & (1 << supportLayer)) != 0)
+        {
+            return;
+        }
+
+        Vector3 horizontal = new Vector3(velocity.x, 0f, velocity.z);
+        float speed = horizontal.magnitude;
+        if (speed <= 0f)
+        {
+            return;
+        }
+
+        float reduced = speed < FrictionStopSpeed ? 0f : speed * Mathf.Exp(-settings.groundFriction * dt);
+        horizontal *= reduced / speed;
+        velocity = new Vector3(horizontal.x, velocity.y, horizontal.z);
     }
 
     private void ApplyContactToVelocity(HandState hand)
@@ -452,7 +527,6 @@ public sealed class ArmLocomotion : MonoBehaviour
 
         Vector3 finalTracked = hand.trackedPosition + appliedDisplacement;
         Vector3 solved = finalTracked;
-
         if (hand.active)
         {
             solved = MoveSphere(hand.solvedPosition, finalTracked, settings.handRadius, out _, out _);
@@ -487,6 +561,7 @@ public sealed class ArmLocomotion : MonoBehaviour
     {
         firstNormal = Vector3.zero;
         blocked = false;
+        lastBlockLayer = -1;
         Vector3 position = from;
         Vector3 remaining = to - from;
 
@@ -509,6 +584,7 @@ public sealed class ArmLocomotion : MonoBehaviour
             {
                 blocked = true;
                 firstNormal = hit.normal;
+                lastBlockLayer = hit.collider.gameObject.layer;
             }
 
             float travel = Mathf.Clamp(hit.distance - settings.skinWidth, 0f, distance);
@@ -579,6 +655,7 @@ public sealed class ArmLocomotion : MonoBehaviour
         wasGripping = false;
         headBlocked = false;
         bodyBlocked = false;
+        supported = false;
         ClearSamples();
         SnapBodyToGround();
         headFinalPosition = headTransform.position;
@@ -749,7 +826,6 @@ public sealed class ArmLocomotion : MonoBehaviour
         int length = (int)(sampleRate * 0.09f);
         float[] data = new float[length];
         System.Random random = new System.Random(1234);
-
         for (int i = 0; i < length; i++)
         {
             float t = i / (float)sampleRate;

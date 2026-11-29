@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 
 public static class HandCalibration
@@ -7,13 +8,17 @@ public static class HandCalibration
     private const string TiltKey = "calibration.tilt";
     private const string RollKey = "calibration.roll";
     private const string TurnKey = "calibration.turn";
+    private const string BrightnessKey = "calibration.brightness";
 
     private static float armSpread = 0.35f;
     private static float handSize = 1.5f;
     private static float tilt;
     private static float roll;
     private static float turn;
+    private static float brightness = 1.6f;
     private static bool loaded;
+
+    public static event Action Changed;
 
     public static float ArmSpread
     {
@@ -90,6 +95,22 @@ public static class HandCalibration
         }
     }
 
+    public static float Brightness
+    {
+        get
+        {
+            Load();
+            return brightness;
+        }
+        set
+        {
+            Load();
+            brightness = Mathf.Clamp(value, 1f, 3f);
+            PlayerPrefs.SetFloat(BrightnessKey, brightness);
+            Changed?.Invoke();
+        }
+    }
+
     public static Quaternion Offset(float side)
     {
         Load();
@@ -124,5 +145,6 @@ public static class HandCalibration
         tilt = PlayerPrefs.GetFloat(TiltKey, 0f);
         roll = PlayerPrefs.GetFloat(RollKey, 0f);
         turn = PlayerPrefs.GetFloat(TurnKey, 0f);
+        brightness = PlayerPrefs.GetFloat(BrightnessKey, brightness);
     }
 }

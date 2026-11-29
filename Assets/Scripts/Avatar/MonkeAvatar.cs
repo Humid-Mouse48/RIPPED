@@ -97,6 +97,9 @@ public sealed class MonkeAvatar : MonoBehaviour
 
     private void ApplyTint()
     {
+        Color shown = tint * HandCalibration.Brightness;
+        shown.a = 1f;
+
         for (int i = 0; i < colorMaterials.Count; i++)
         {
             Material material = colorMaterials[i];
@@ -107,24 +110,76 @@ public sealed class MonkeAvatar : MonoBehaviour
 
             if (material.HasProperty("_BaseColor"))
             {
-                material.SetColor("_BaseColor", tint);
+                material.SetColor("_BaseColor", shown);
             }
 
             if (material.HasProperty("baseColorFactor"))
             {
-                material.SetColor("baseColorFactor", tint);
+                material.SetColor("baseColorFactor", shown);
             }
 
             if (material.HasProperty("_Color"))
             {
-                material.SetColor("_Color", tint);
+                material.SetColor("_Color", shown);
             }
+
+            MakeMatte(material);
+        }
+    }
+
+    private static void MakeMatte(Material material)
+    {
+        if (material.HasProperty("_Metallic"))
+        {
+            material.SetFloat("_Metallic", 0f);
+        }
+
+        if (material.HasProperty("_Smoothness"))
+        {
+            material.SetFloat("_Smoothness", 0f);
+        }
+
+        if (material.HasProperty("_Glossiness"))
+        {
+            material.SetFloat("_Glossiness", 0f);
+        }
+
+        if (material.HasProperty("metallicFactor"))
+        {
+            material.SetFloat("metallicFactor", 0f);
+        }
+
+        if (material.HasProperty("roughnessFactor"))
+        {
+            material.SetFloat("roughnessFactor", 1f);
+        }
+
+        if (material.HasProperty("_SpecularHighlights"))
+        {
+            material.SetFloat("_SpecularHighlights", 0f);
+        }
+
+        if (material.HasProperty("_EnvironmentReflections"))
+        {
+            material.SetFloat("_EnvironmentReflections", 0f);
+        }
+
+        material.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+        material.EnableKeyword("_ENVIRONMENTREFLECTIONS_OFF");
+    }
+
+    private void OnCalibrationChanged()
+    {
+        if (colorsReady)
+        {
+            ApplyTint();
         }
     }
 
     private void OnDestroy()
     {
         MonkeProfile.Changed -= OnProfileChanged;
+        HandCalibration.Changed -= OnCalibrationChanged;
 
         for (int i = 0; i < colorMaterials.Count; i++)
         {
@@ -219,6 +274,8 @@ public sealed class MonkeAvatar : MonoBehaviour
             hasTint = true;
             MonkeProfile.Changed += OnProfileChanged;
         }
+
+        HandCalibration.Changed += OnCalibrationChanged;
 
         if (hasTint)
         {

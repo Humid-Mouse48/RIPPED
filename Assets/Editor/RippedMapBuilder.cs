@@ -236,7 +236,7 @@ public static class RippedMapBuilder
             instance.name = "Computer Model";
             instance.transform.SetParent(parent, false);
             instance.transform.localPosition = new Vector3(0f, height, 0f);
-            instance.transform.localRotation = Quaternion.identity;
+            instance.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
             instance.transform.localScale = Vector3.one * RippedComputer.ModelScale;
             return;
         }

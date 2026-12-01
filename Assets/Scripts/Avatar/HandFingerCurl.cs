@@ -26,6 +26,10 @@ public sealed class FingerChain
 public sealed class HandFingerCurl : MonoBehaviour
 {
     private const string RollKeyPrefix = "ripped.curlroll.";
+    private const string ThumbRollKeyPrefix = "ripped.thumbroll.";
+    private const float DefaultLeftRoll = 90f;
+    private const float DefaultRightRoll = 270f;
+    private const float DefaultThumbRoll = 180f;
 
     [SerializeField] private XRNode handNode = XRNode.LeftHand;
     [SerializeField] private Transform handBone;
@@ -51,9 +55,19 @@ public sealed class HandFingerCurl : MonoBehaviour
     public float GripValue => gripTarget;
     public float ThumbValue => thumbTarget;
 
+    private static float DefaultRoll(XRNode node)
+    {
+        return node == XRNode.RightHand ? DefaultRightRoll : DefaultLeftRoll;
+    }
+
     public static float SavedRoll(XRNode node)
     {
-        return PlayerPrefs.GetFloat(RollKeyPrefix + node, 0f);
+        return PlayerPrefs.GetFloat(RollKeyPrefix + node, DefaultRoll(node));
+    }
+
+    public static float SavedThumbRoll(XRNode node)
+    {
+        return PlayerPrefs.GetFloat(ThumbRollKeyPrefix + node, DefaultThumbRoll);
     }
 
     public static void SetRoll(XRNode node, float degrees)
@@ -62,11 +76,28 @@ public sealed class HandFingerCurl : MonoBehaviour
         PlayerPrefs.Save();
 
         HandFingerCurl[] all = FindObjectsByType<HandFingerCurl>(FindObjectsSortMode.None);
+
         for (int i = 0; i < all.Length; i++)
         {
             if (all[i].handNode == node)
             {
                 all[i].ApplyRoll(degrees);
+            }
+        }
+    }
+
+    public static void SetThumbRoll(XRNode node, float degrees)
+    {
+        PlayerPrefs.SetFloat(ThumbRollKeyPrefix + node, degrees);
+        PlayerPrefs.Save();
+
+        HandFingerCurl[] all = FindObjectsByType<HandFingerCurl>(FindObjectsSortMode.None);
+
+        for (int i = 0; i < all.Length; i++)
+        {
+            if (all[i].handNode == node)
+            {
+                all[i].ApplyRoll(SavedRoll(node));
             }
         }
     }
@@ -135,6 +166,7 @@ public sealed class HandFingerCurl : MonoBehaviour
     private void ReadDevice()
     {
         InputDevice device = InputDevices.GetDeviceAtXRNode(handNode);
+
         if (!device.isValid)
         {
             triggerTarget = 0f;
@@ -151,6 +183,7 @@ public sealed class HandFingerCurl : MonoBehaviour
             || ReadBool(device, CommonUsages.primaryTouch)
             || ReadBool(device, CommonUsages.secondaryTouch)
             || ReadBool(device, CommonUsages.primary2DAxisTouch);
+
         thumbTarget = thumbActive ? 1f : 0f;
     }
 
@@ -181,12 +214,14 @@ public sealed class HandFingerCurl : MonoBehaviour
         for (int j = 0; j < chain.bones.Length && j < rest.Length; j++)
         {
             Transform bone = chain.bones[j];
+
             if (bone == null)
             {
                 continue;
             }
 
             Vector3 axis = fallbackAxis;
+
             if (hasJointAxes && chain.jointAxes[j].sqrMagnitude > 0.0001f)
             {
                 axis = chain.jointAxes[j].normalized;
@@ -206,6 +241,7 @@ public sealed class HandFingerCurl : MonoBehaviour
         {
             Transform[] bones = chains[i].bones;
             restRotations[i] = new Quaternion[bones.Length];
+
             for (int j = 0; j < bones.Length; j++)
             {
                 restRotations[i][j] = bones[j] != null ? bones[j].localRotation : Quaternion.identity;
@@ -239,9 +275,11 @@ public sealed class HandFingerCurl : MonoBehaviour
             if (chain.input != FingerInput.Thumb && knuckle.sqrMagnitude > 0.0001f)
             {
                 Vector3 hinge = Vector3.ProjectOnPlane(knuckle, direction);
+
                 if (hinge.magnitude > 0.5f)
                 {
                     hinge.Normalize();
+
                     if (intended.sqrMagnitude > 0.0001f && Vector3.Dot(Vector3.Cross(hinge, direction), intended) < 0f)
                     {
                         hinge = -hinge;
@@ -290,20 +328,25 @@ public sealed class HandFingerCurl : MonoBehaviour
             return;
         }
 
+        float thumbDegrees = degrees + SavedThumbRoll(handNode);
+
         for (int i = 0; i < chains.Length; i++)
         {
             FingerChain chain = chains[i];
             int count = chain.bones.Length;
+
             if (count == 0 || baseAxes[i].Length != count)
             {
                 continue;
             }
 
+            float chainDegrees = chain.input == FingerInput.Thumb ? thumbDegrees : degrees;
             Vector3[] axes = new Vector3[count];
+
             for (int j = 0; j < count; j++)
             {
                 Vector3 around = fingerAxes[i][j].sqrMagnitude > 0.0001f ? fingerAxes[i][j].normalized : Vector3.forward;
-                axes[j] = Quaternion.AngleAxis(degrees, around) * baseAxes[i][j];
+                axes[j] = Quaternion.AngleAxis(chainDegrees, around) * baseAxes[i][j];
             }
 
             chain.jointAxes = axes;
@@ -320,6 +363,7 @@ public sealed class HandFingerCurl : MonoBehaviour
     private Vector3 ChainDirection(FingerChain chain)
     {
         Vector3 direction = TipOf(chain).position - chain.bones[0].position;
+
         if (direction.sqrMagnitude > 0.000001f)
         {
             return direction.normalized;
@@ -331,6 +375,7 @@ public sealed class HandFingerCurl : MonoBehaviour
     private static Vector3 InitialWorldAxis(FingerChain chain)
     {
         Vector3 local = chain.curlAxis;
+
         if (chain.jointAxes != null && chain.jointAxes.Length > 0 && chain.jointAxes[0].sqrMagnitude > 0.0001f)
         {
             local = chain.jointAxes[0];
@@ -343,6 +388,7 @@ public sealed class HandFingerCurl : MonoBehaviour
     private Vector3 KnuckleDirection()
     {
         List<Vector3> bases = new List<Vector3>();
+
         for (int i = 0; i < chains.Length; i++)
         {
             if (chains[i].input != FingerInput.Thumb && chains[i].bones.Length > 0 && chains[i].bones[0] != null)
@@ -358,11 +404,13 @@ public sealed class HandFingerCurl : MonoBehaviour
 
         float widest = 0f;
         Vector3 best = Vector3.zero;
+
         for (int a = 0; a < bases.Count; a++)
         {
             for (int b = a + 1; b < bases.Count; b++)
             {
                 Vector3 line = bases[b] - bases[a];
+
                 if (line.sqrMagnitude > widest)
                 {
                     widest = line.sqrMagnitude;
@@ -390,6 +438,7 @@ public sealed class HandFingerCurl : MonoBehaviour
         {
             List<Transform> bones = new List<Transform>();
             Transform current = handBone.GetChild(c);
+
             while (current != null)
             {
                 bones.Add(current);
@@ -404,6 +453,7 @@ public sealed class HandFingerCurl : MonoBehaviour
         }
 
         chains = found.ToArray();
+
 #if UNITY_EDITOR
         UnityEditor.EditorUtility.SetDirty(this);
 #endif
